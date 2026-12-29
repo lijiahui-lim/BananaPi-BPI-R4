@@ -25,6 +25,12 @@
 +			rate?.eht_gi != null && `, EHT-GI\xa0${rate?.eht_gi}`,
 +			rate?.eht_dcm != null && `, EHT-DCM\xa0${rate?.eht_dcm}`
  		].filter(Boolean).join('');
+@@ -152,4 +157,4 @@
+ 				'%s: %d dBm / %s: %d%%'.format(_('Signal'), net.getSignal(), _('Quality'), quality),
+-				_('SSID'), net.getActiveSSID() || '?',
++				_('SSID'), stationHints.ssid(net, net.getActiveSSID() || '?'),
+ 				_('Mode'), net.getActiveMode(),
+ 				_('BSSID'), is_assoc ? (net.getActiveBSSID() || '-') : null,
 @@ -199,4 +204,5 @@
  			firewall.getZones(),
  			L.hasSystemFeature('wifi') ? L.resolveDefault(uci.load('wireless')) : L.resolveDefault(),
@@ -70,3 +76,14 @@
 -					hint = name || ipv4 || ipv6 || '?';
  
  				const row = [
+@@ -317,8 +317,8 @@
+ 						E('span', {}, [
+-							' ', networks[i].getShortName(),
++							' ', networks[i].getShortName(), hint.badge,
+ 							E('small', {}, [ ' (', networks[i].getIfname(), ')' ])
+ 						])
+ 					]),
+ 					bss.mac,
+-					hint,
++					hint.host,
+ 					E('span', {

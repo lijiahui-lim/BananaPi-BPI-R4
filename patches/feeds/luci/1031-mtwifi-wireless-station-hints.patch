@@ -6,6 +6,12 @@
 +'require tools.stationhints as stationHints';
  'require form';
  'require network';
+@@ -163,4 +164,4 @@
+ 	return L.itemlist(E('div'), [
+-		is_mesh ? _('Mesh ID') : _('SSID'), (is_mesh ? radioNet.getMeshID() : radioNet.getSSID()) ?? '?',
++		is_mesh ? _('Mesh ID') : _('SSID'), is_mesh ? (radioNet.getMeshID() ?? '?') : stationHints.ssid(radioNet, radioNet.getSSID() ?? '?'),
+ 		_('Mode'),       mode,
+ 		_('BSSID'),      (!changecount && is_assoc) ? bssid : null,
 @@ -724,5 +725,5 @@
  
  		const table = document.querySelector('#wifi_assoclist_table');
@@ -31,6 +37,17 @@
 +			const hint = stationHints.render(hosts, aliases, bss.mac, bss.network);
  
  			let row = [
+@@ -756,8 +746,8 @@
+ 					E('span', [
+-						` ${bss.network.getShortName()} `,
++						` ${bss.network.getShortName()} `, hint.badge,
+ 						E('small', `(${bss.network.getIfname()})`)
+ 					])
+ 				]),
+ 				bss.mac,
+-				hint,
++				hint.host,
+ 				render_signal_badge(Math.min((bss.signal + 110) / 70 * 100, 100), bss.signal, bss.noise),
 @@ -2618,5 +2608,8 @@
  		return m.render().then(L.bind(function(m, nodes) {
  			poll.add(L.bind(function() {
@@ -60,7 +77,13 @@
 -});
  
  function count_changes(section_id) {
-@@ -1204,41 +1199,4 @@
+@@ -1257,4 +1252,4 @@
+ 	return L.itemlist(E('div'), [
+-		is_mesh ? _('Mesh ID') : _('SSID'), (is_mesh ? radioNet.getMeshID() : radioNet.getSSID()) || '?',
++		is_mesh ? _('Mesh ID') : _('SSID'), is_mesh ? (radioNet.getMeshID() || '?') : stationHints.ssid(radioNet, radioNet.getSSID() || '?'),
+ 		_('Mode'),       mode,
+ 		_('BSSID'),      (!changecount && is_assoc) ? bssid : null,
+@@ -1349,41 +1344,4 @@
  }
  
 -function normalizeStationHint(value) {
@@ -102,7 +125,7 @@
 -
  function radio_restart(id, ev) {
  	var row = document.querySelector('.cbi-section-table-row[data-sid="%s"]'.format(id)),
-@@ -2070,25 +2028,8 @@
+@@ -2277,25 +2235,8 @@
  
  		for (var i = 0; i < data[4].length; i++) {
 -			var bss = data[4][i],
@@ -129,10 +152,21 @@
 +			var bss = data[4][i];
 +			var hint = bss.network.getMode() == 'ap'
 +				? stationHints.render(hosts, stationhints, bss.mac, bss.network)
-+				: '-';
++				: { host: '-', badge: '' };
  
  			var timestr = '-';
-@@ -4111,5 +4052,5 @@
+@@ -2315,8 +2256,8 @@
+ 					E('span', [
+-						' %s '.format(bss.network.getShortName()),
++						' %s '.format(bss.network.getShortName()), hint.badge,
+ 						E('small', '(%s)'.format(bss.network.getIfname()))
+ 					])
+ 				]),
+ 				bss.mac,
+-				hint,
++				hint.host,
+ 				render_signal_badge(Math.min((bss.signal + 110) / 70 * 100, 100), bss.signal, bss.noise),
+@@ -4356,5 +4297,5 @@
  				    tasks = [
  					network.getHostHints(),
 -					L.resolveDefault(callWifiStationHints(), {}),
@@ -141,7 +175,7 @@
  				    ];
 --- /dev/null
 +++ b/feeds/luci/modules/luci-base/htdocs/luci-static/resources/tools/stationhints.js
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,104 @@
 +'use strict';
 +'require baseclass';
 +'require fs';
@@ -155,7 +189,37 @@
 +});
 +const hwaddr = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 +
++function mloBadge() {
++	return E('span', {
++		style: 'display:inline-block;vertical-align:middle;margin-inline-start:5px;padding:1px 6px;' +
++			'border-radius:4px;background:#ded1fa;color:#392260;font-size:11px;font-weight:700;line-height:1.35;white-space:nowrap'
++	}, 'MLO');
++}
++
++function linkOwner(aliases, net, bssid, link) {
++	if (!aliases || !bssid)
++		return;
++	const prefix = [net.getIfname(), bssid.toLowerCase(), ''].join('/');
++	const owner = aliases[prefix + link.toLowerCase()];
++	return owner && (prefix + owner) in aliases && aliases[prefix + owner] !== owner ? null : owner;
++}
++
 +return baseclass.extend({
++	ssid(net, label) {
++		// Read-only overview users may only have the runtime AP configuration.
++		const ssid = net.get('ssid');
++		const config = ssid == null ? net.ubus('net', 'config') : null;
++		if (net.getMode() !== 'ap' || net.isDisabled() || !label || label !== (ssid ?? config?.ssid))
++			return label;
++
++		// An explicit group (including zero) overrides the legacy MLO flag.
++		const group = config ? config.mldgroup : net.get('mldgroup');
++		const enabled = group == null || group === ''
++			? [true, 1, '1', 'true', 'yes', 'on'].includes(config ? config.mlo : net.get('mlo'))
++			: !Array.isArray(group) && /^\d+$/.test(group) && +group > 0 && +group <= 16;
++		return enabled ? E('span', {}, [label, mloBadge()]) : label;
++	},
++
 +	async fetch() {
 +		// The AP census also sees addresses absent from local DHCP on a
 +		// bridged VLAN. Do not override a partial census with a second one.
@@ -189,11 +253,9 @@
 +		const entry = data?.hints?.[link];
 +		const hint = entry?.source_mac && entry.ifname === net?.getIfname?.() &&
 +			entry.ssid === net?.getActiveSSID?.() ? entry : null;
-+		const prefix = [net?.getIfname?.(), (net?.getBSSID?.() || '').toLowerCase(), ''].join('/');
-+		const aliases = data?.aliases;
-+		const owner = aliases?.[prefix + link.toLowerCase()];
-+		if (owner === null || (owner && (prefix + owner) in aliases && aliases[prefix + owner] !== owner))
-+			return E('span', {}, document.createTextNode('?'));
++		const owner = linkOwner(data?.aliases, net, net.getBSSID(), link);
++		if (owner === null)
++			return { host: E('span', {}, document.createTextNode('?')), badge: '' };
 +
 +		// Never look up a temporary MLO link MAC in historical leases.
 +		const addr = hint?.source_mac || owner?.toUpperCase() || link;
@@ -206,6 +268,15 @@
 +		const ipv6 = hint && mlo ? (hint.ip6addrs || []) : [hint?.ip6addrs?.[0] || hosts.getIP6AddrByMACAddr(addr)];
 +		const ips = [ipv4, ...ipv6].filter(Boolean).join(', ');
 +		const label = name && ips ? name + ' (' + ips + ')' : name || ips || '?';
-+		return E('span', mlo ? { style: 'overflow-wrap:anywhere;white-space:normal' } : {}, document.createTextNode(label));
++		const host = E('span', mlo ? { style: 'overflow-wrap:anywhere;white-space:normal' } : {}, document.createTextNode(label));
++
++		// Only a live, scoped MLD record proves affiliation. The driver's
++		// BML1 fallback contains MLO peers only, even when link == owner.
++		const verified = hint?.mlo === true && !!hint.ifname && !!hint.ssid &&
++			typeof hint.source_mac === 'string' && hwaddr.test(hint.source_mac.toLowerCase());
++		const activeOwner = data?.aliases && linkOwner(data.aliases, net, net.getActiveBSSID(), link);
++		const showBadge = (verified || !!activeOwner) && hwaddr.test(link.toLowerCase()) &&
++			net.getMode() === 'ap' && !net.isDisabled();
++		return { host, badge: showBadge ? mloBadge() : '' };
 +	}
 +});

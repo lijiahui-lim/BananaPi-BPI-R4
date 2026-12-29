@@ -58,6 +58,12 @@
 -		};
  	},
  
+@@ -197,4 +167,4 @@
+ 				'%s: %d dBm / %s: %d%%'.format(_('Signal'), net.getSignal(), _('Quality'), quality),
+-				_('SSID'), net.getActiveSSID() || '?',
++				_('SSID'), stationHints.ssid(net, net.getActiveSSID() || '?'),
+ 				_('Mode'), net.getActiveMode(),
+ 				_('BSSID'), is_assoc ? (net.getActiveBSSID() || '-') : null,
 @@ -245,5 +215,5 @@
  			network.getWifiNetworks(),
  			network.getHostHints(),
@@ -107,6 +113,17 @@
 -					hint = name || ipv4 || ipv6 || '?';
  
  				var row = [
+@@ -370,8 +333,8 @@
+ 						E('span', {}, [
+-							' ', networks[i].getShortName(),
++							' ', networks[i].getShortName(), hint.badge,
+ 							E('small', {}, [ ' (', networks[i].getIfname(), ')' ])
+ 						])
+ 					]),
+ 					bss.mac,
+-					hint,
++					hint.host,
+ 					E('span', {
 --- a/feeds/luci/modules/luci-base/root/usr/share/rpcd/ucode/luci
 +++ b/feeds/luci/modules/luci-base/root/usr/share/rpcd/ucode/luci
 @@ -170,122 +170,3 @@
