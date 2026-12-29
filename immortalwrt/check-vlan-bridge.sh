@@ -41,6 +41,9 @@ br=br-guests
 vid=407
 subnet=10.24.7.0/24
 prefix6=2001:db8:7::/64
+tag="eth1.$vid"
+gw=10.24.7.1
+index=1
 valid_network guests && valid_bridge "$br" && valid_vid "$vid" && valid_gateway 10.24.7.1 ||
     fail 'custom settings rejected'
 valid_vid 2 && valid_vid 4094 || fail 'valid VLAN bounds rejected'
@@ -79,8 +82,8 @@ NFT
     set_fw4 forward "$br"
     if [[ "$pw" == 1 ]]; then set_fw4 addr "$br"; fi
     guards
-    render
-    render
+    render ''
+    render ''
     if [[ -n "$mark" ]]; then set_fw4 proxy "$br"; fi
 }
 mac=02:00:00:00:00:02
