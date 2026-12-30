@@ -144,3 +144,10 @@ sh "$GITHUB_WORKSPACE/scripts/fix-mosquitto-source.sh" || exit 1
 ./scripts/feeds install -a
 
 sed -i 's/ERROR_MESSAGE,WARNING: Applying padding in/MESSAGE,WARNING: Applying padding in/' package/Makefile
+
+# Fix upstream mcu_wm_load_patch() regression (11e6bc6a52): ROM patch files have
+# mcu_patch_hdr at offset 0 rather than a RAM mcu_fw_trailer at EOF.
+mcu_wm_c=package/mtk/drivers/mt_hwifi/src/wlan_hwifi/mcu/mcu_wm.c
+if [ -f "$mcu_wm_c" ]; then
+    perl -0777 -pi -e 's/(request_firmware\(&fw,\s*mcu_entry->fw_patch,\s*dev->dev\);\s*if\s*\(ret\)\s*goto\s+out;\s*)if\s*\(!fw\s*\|\|\s*!mcu_fw_layout_valid\(fw->data,\s*fw->size\)\)/$1if (!fw || !fw->data || fw->size < sizeof(*hdr))/s' "$mcu_wm_c"
+fi
