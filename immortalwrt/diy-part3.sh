@@ -150,3 +150,78 @@ mcu_wm_c=package/mtk/drivers/mt_hwifi/src/wlan_hwifi/mcu/mcu_wm.c
 if [ -f "$mcu_wm_c" ]; then
     perl -0777 -pi -e 's/(request_firmware\(&fw,\s*mcu_entry->fw_patch,\s*dev->dev\);\s*if\s*\(ret\)\s*goto\s+out;\s*)if\s*\(!fw\s*\|\|\s*!mcu_fw_layout_valid\(fw->data,\s*fw->size\)\)/$1if (!fw || !fw->data || fw->size < sizeof(*hdr))/s' "$mcu_wm_c"
 fi
+
+# Retain TPROXY sockets across br_netfilter local delivery on all bridges
+# (e.g. br-lan when dockerd enables bridge-nf-call-iptables=1), not only
+# opted-in vlan-proxy Wi-Fi bridges.
+vlan_proxy_h=target/linux/mediatek/files-6.6/include/net/mtk_vlan_proxy.h
+if [ -f "$vlan_proxy_h" ] && grep -q 'mtk_vlan_proxy_bridge(skb->dev)' "$vlan_proxy_h"; then
+    perl -0777 -pi -e 's/keep = port && mtk_vlan_proxy_bridge\(skb->dev\) &&\s*netdev_master_upper_dev_get_rcu\(port\) == skb->dev &&\s*\(!strcmp\(port->name, "ra0"\) \|\| !strcmp\(port->name, "rai0"\) \|\|\s*!strcmp\(port->name, "rax0"\)\);/keep = port && netif_is_bridge_master(skb->dev) &&\n\t       netdev_master_upper_dev_get_rcu(port) == skb->dev;/s' "$vlan_proxy_h"
+    grep -q 'netif_is_bridge_master(skb->dev)' "$vlan_proxy_h" || {
+        echo "[DIY] Failed to patch $vlan_proxy_h" >&2
+        exit 1
+    }
+fi
+
+# Skip CPU-to-WiFi HNAT VLAN 1234 loopback for locally-originated NAT/REDIRECT
+# and TPROXY replies so Wi-Fi proxy clients work even when dockerd enables
+# br_netfilter (net.bridge.bridge-nf-call-iptables=1).
+if [ -d target/linux/mediatek/patches-6.6 ]; then
+    cat > target/linux/mediatek/patches-6.6/9999999999999999999999999-mtk-hnat-skip-proxy-cpu-to-wifi.patch <<'PATCHEOF'
+Subject: [PATCH] net: mediatek: skip CPU-to-WiFi HNAT reinjection for NAT/TPROXY replies
+
+Locally originated NAT/REDIRECT or TPROXY reply packets destined to a
+WHNAT Wi-Fi port cannot be PPE-offloaded and are dropped when br_netfilter
+(e.g. dockerd) intercepts their VLAN 1234 PPE loopback on br-lan. Keep
+these replies on the direct bridge TX path.
+
+--- a/drivers/net/ethernet/mediatek/mtk_hnat/hnat_nf_hook.c
++++ b/drivers/net/ethernet/mediatek/mtk_hnat/hnat_nf_hook.c
+@@ -5923,6 +5923,9 @@
+ {
+ 	struct net_device *br, *port, *return_port = READ_ONCE(ppd_dev);
+ 	struct list_head *iter;
++	enum ip_conntrack_info ctinfo;
++	const struct nf_conn *ct;
++	const struct sock *sk;
+ 
+ 	/* The PPE returns CPU packets on a single port using its private
+ 	 * VLAN 1234. Received frames already have an ingress and must keep
+@@ -5931,6 +5934,35 @@
+ 	if (skb->skb_iif || !return_port || return_port == out || !IS_WHNAT(out))
+ 		return false;
+ 
++	/* Locally-originated NAT/REDIRECT or TPROXY replies cannot be
++	 * PPE-offloaded and break when br_netfilter intercepts their
++	 * VLAN 1234 loopback on br-lan.
++	 */
++	ct = nf_ct_get(skb, &ctinfo);
++	if (ct && (READ_ONCE(ct->status) & IPS_NAT_MASK))
++		return false;
++
++	sk = skb->sk;
++	if (sk && (sk->sk_family == AF_INET || sk->sk_family == AF_INET6) &&
++	    inet_sk_transparent(sk))
++		return false;
++
++	if (skb->protocol == htons(ETH_P_IP)) {
++		struct iphdr _iph;
++		const struct iphdr *iph = skb_header_pointer(skb, 0, sizeof(_iph), &_iph);
++
++		if (iph && inet_addr_type(dev_net(out), iph->saddr) != RTN_LOCAL)
++			return false;
++#if IS_ENABLED(CONFIG_IPV6)
++	} else if (skb->protocol == htons(ETH_P_IPV6)) {
++		struct ipv6hdr _ip6h;
++		const struct ipv6hdr *ip6h = skb_header_pointer(skb, 0, sizeof(_ip6h), &_ip6h);
++
++		if (ip6h && !ipv6_chk_addr(dev_net(out), &ip6h->saddr, NULL, 0))
++			return false;
++#endif
++	}
++
+ 	br = netdev_master_upper_dev_get_rcu(out);
+ 	if (!br || !netif_is_bridge_master(br) || br_vlan_enabled(br))
+ 		return false;
+PATCHEOF
+fi
